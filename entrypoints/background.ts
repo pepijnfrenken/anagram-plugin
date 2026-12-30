@@ -1,6 +1,7 @@
 import { toolbarBadge, type BadgeApi } from "../lib/ui/toolbarBadge";
 import { nativeSetupRelease } from "../lib/backend/engineChoice";
 import { defaultRelease, detectorRepo, listDetectorReleases, resolveDetectorRelease, setupCatalog } from "../lib/detectorReleases";
+import { modelCatalog } from "../lib/modelCatalog";
 // entrypoints/background.ts — MV3 service worker.
 // Registers a SINGLE runtime.onMessage listener SYNCHRONOUSLY at top level (MV3 wakes the
 // worker by re-running this registration). It routes SCORE_BATCH → router.handle, answers
@@ -367,7 +368,14 @@ export default defineBackground(() => {
       const role = callerRole(sender,browser.runtime.id,browser.runtime.getURL("/"));
       if (role !== "options" && role !== "onboarding") return {ok:false};
       const ref=(message as {ref?:{release:string;revision:string}}).ref;
+      const repository=raw && "repository" in raw ? raw.repository : undefined;
       try {
+        // Settings' model catalog: only the curated entries, each at its pinned revision.
+        if (repository !== undefined) {
+          const entry=modelCatalog.find(e => e.repoId === repository && e.releaseRef.release === ref?.release && e.releaseRef.revision === ref?.revision);
+          if (!entry) return {ok:false};
+          return {ok:true,value:await setupCatalog(entry.repoId, entry.releaseRef, AbortSignal.timeout(30000))};
+        }
         const setup = (message as { setup?: boolean }).setup === true;
         const signal=AbortSignal.timeout(setup ? 6000 : 30000);
         if (setup) return {ok:true,value:await setupCatalog(detectorRepo, undefined, signal)};

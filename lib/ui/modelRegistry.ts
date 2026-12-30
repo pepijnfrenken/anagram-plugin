@@ -5,12 +5,14 @@
 // the chosen release), the local engine via models.select. No new transport. A catalog entry is
 // addable only when its release passes the same validators the pinned release does.
 import { t } from "../i18n";
+import { browser } from "#imports";
 import { readEngine, chooseEngine } from "../backend/engineChoice";
 import { requestComponent } from "../backend/nativeClient";
 import {
   detectorBytes,
-  setupCatalog,
+  isMeldRelease,
   type DetectorRelease,
+  type SetupCatalog,
   type ReleaseRef,
 } from "../detectorReleases";
 import { catalogKey, catalogRowState, modelCatalog, type ModelCatalogEntry } from "../modelCatalog";
@@ -32,11 +34,14 @@ function entryLabel(entry: ModelRegistryEntry): string {
 export async function switchRelease(release: DetectorRelease): Promise<{ ok: boolean; error?: string }> {
   const engine = await readEngine();
   if (engine === "native") {
+    if (isMeldRelease(release)) return { ok: false, error: t("modelRegistryNeedsInBrowser") };
     const reply = await requestComponent("models.select", { release });
     return reply.kind === "ok" ? { ok: true } : { ok: false, error: reply.message ?? reply.code ?? "componentFailed" };
   }
   if (engine === "inbrowser") {
-    const reply = await chooseEngine("inbrowser", undefined, undefined, release);
+    // The worker keeps a release only beside a tier, and fetches it only when asked to set up.
+    const choice = await engineTierChoice.getValue().catch(() => null);
+    const reply = await chooseEngine("inbrowser", "now", { tier: choice?.tier ?? "fp32", fallback: choice?.fallback ?? false }, release);
     return reply.ok ? { ok: true } : { ok: false, error: reply.error ?? "engineSwitchFailed" };
   }
   return { ok: false, error: "engineNotSetUp" };
@@ -67,14 +72,11 @@ function smallButton(kind: string): HTMLButtonElement {
  *  The entry is only written once the engine accepted the release, so the switch and the
  *  store agree; the returned entry's id is what the status line reports the size of. */
 export async function downloadAndAdd(repoId: string, ref: ReleaseRef): Promise<AddOutcome> {
-  let release: DetectorRelease;
-  try {
-    const shelf = await setupCatalog(repoId, ref, AbortSignal.timeout(30000));
-    if (!shelf.recommended) return { ok: false, error: t("modelRegistryNotRelease", repoId) };
-    release = shelf.recommended;
-  } catch {
-    return { ok: false, error: t("modelRegistryNotRelease", repoId) };
-  }
+  // Pages may only connect to the extension itself; the worker reads the Hub for them.
+  const reply = await browser.runtime.sendMessage({ action: "detectorCatalog", repository: repoId, ref })
+    .catch(() => null) as { ok: boolean; value?: SetupCatalog } | null;
+  const release = reply?.ok ? reply.value?.recommended : null;
+  if (!release) return { ok: false, error: t("modelRegistryNotRelease", repoId) };
   const out = await switchRelease(release);
   if (!out.ok) return { ok: false, error: out.error ?? t("engineSwitchFailed") };
   const entry: ModelRegistryEntry = {

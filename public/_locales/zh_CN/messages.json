@@ -2347,6 +2347,10 @@
     "message": "$1 没有有效的检测器发布。",
     "description": "仓库的发布不符合检测器校验器时显示的设置状态；$1 是仓库 id。"
   },
+  "modelRegistryNeedsInBrowser": {
+    "message": "此模型仅在浏览器内引擎上运行。请先将引擎切换为浏览器内引擎。",
+    "description": "在本地引擎处于活动状态时选择格式 2（MELD）模型时显示的设置状态。"
+  },
   "statsResearchOptions": {
     "message": "研究选项",
     "description": "Group label for detailed reading and research presets."

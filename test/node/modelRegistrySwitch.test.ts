@@ -28,7 +28,8 @@ describe("switching to a registry entry", () => {
     calls.engine = "inbrowser";
     const out = await switchRelease(defaultRelease);
     expect(out.ok).toBe(true);
-    expect(calls.choose.some((a) => (a as unknown[])[3] === defaultRelease)).toBe(true);
+    // Without a tier and a setup request the worker drops the release (entrypoints/background.ts).
+    expect(calls.choose).toContainEqual(["inbrowser", "now", { tier: "fp32", fallback: false }, defaultRelease]);
     expect(calls.modelSelect).toHaveLength(0);
   });
 

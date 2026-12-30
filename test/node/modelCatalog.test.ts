@@ -31,16 +31,6 @@ vi.mock("../../lib/backend/engineChoice", () => ({
 vi.mock("../../lib/backend/nativeClient", () => ({
   requestComponent: (op: string, payload: unknown) => { if (op === "models.select") calls.modelSelect.push(payload); return Promise.resolve({ kind: "ok" }); },
 }));
-vi.mock("../../lib/detectorReleases", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../lib/detectorReleases")>();
-  return {
-    ...actual,
-    setupCatalog: () =>
-      calls.setupThrow
-        ? Promise.reject(new Error("resolve failed"))
-        : Promise.resolve({ choices: [], recommended: calls.setupReply, listed: true }),
-  };
-});
 
 import { downloadAndAdd } from "../../lib/ui/modelRegistry";
 import { addRegistryEntry, defaultEntry, listRegistryEntries } from "../../lib/modelRegistry";
@@ -64,6 +54,9 @@ beforeEach(() => {
   calls.modelSelect = [];
   calls.setupReply = null;
   calls.setupThrow = false;
+  // The worker's detectorCatalog answer (entrypoints/background.ts): pages cannot reach the Hub.
+  vi.spyOn(fakeBrowser.runtime, "sendMessage").mockImplementation(async () =>
+    calls.setupThrow ? { ok: false } : { ok: true, value: { choices: [], recommended: calls.setupReply, listed: true } });
 });
 
 /** The pinned manifest is a valid detector release the catalog's resolve path would return. */
@@ -108,6 +101,16 @@ describe("the curated catalog", () => {
         expect(entries.some((e) => e.id === out.entry.id)).toBe(true);
       }
     }
+  });
+
+  it("refuses a format-2 (MELD) release on the local engine without asking the component", async () => {
+    const entry = modelCatalog.find((e) => e.repoId === "PinoCookie/argos-v53-06b-meld")!;
+    calls.engine = "native";
+    calls.setupReply = { ...releaseFor(entry), files: [...defaultRelease.files.slice(0, 1), { path: "onnx/meld_head.onnx", size_bytes: 1, sha256: "a".repeat(64) }] };
+    const out = await downloadAndAdd(entry.repoId, entry.releaseRef);
+    expect(out.ok).toBe(false);
+    expect(calls.modelSelect).toEqual([]);
+    expect((await listRegistryEntries()).some((e) => e.release.revision === entry.releaseRef.revision)).toBe(false);
   });
 
   it("reports the error and skips the registry when an entry fails to resolve", async () => {

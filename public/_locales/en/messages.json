@@ -3051,6 +3051,10 @@
     "message": "$1 has no valid detector release.",
     "description": "Settings status when a repository's release does not pass the detector validators; $1 is the repository id."
   },
+  "modelRegistryNeedsInBrowser": {
+    "message": "This model runs on the in-browser engine only. Switch the engine to in-browser first.",
+    "description": "Settings status when a format-2 (MELD) model is picked while the local engine is active."
+  },
   "statsResearchOptions": {
     "message": "Research options",
     "description": "Group label for detailed reading and research presets."

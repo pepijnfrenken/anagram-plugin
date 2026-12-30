@@ -48,8 +48,9 @@ export function catalogRowState(
 }
 
 /**
- * The curated catalog. All three entries live-resolved through setupCatalog /
- * resolveDetectorRelease on 2026-12-23; their sizes and revisions are those manifests.
+ * The curated catalog. The cal-data-audit entries live-resolved through setupCatalog /
+ * resolveDetectorRelease on 2026-12-23, the MELD entry on 2026-12-30; their sizes and
+ * revisions are those manifests.
  * An entry that stops resolving is dropped here, never shipped broken.
  */
 export const modelCatalog: ModelCatalogEntry[] = [
@@ -92,5 +93,18 @@ export const modelCatalog: ModelCatalogEntry[] = [
     bucketCount: 3,
     approxSizeBytes: 1_524_895_764,
     releaseDate: "2026-11-28",
+  },
+  {
+    repoId: "PinoCookie/argos-v53-06b-meld",
+    releaseRef: {
+      release: "2026-12-24-0.6b-hnr2",
+      revision: "dbf13cd4dc785f33de4c78a3613e8098e864b3d4",
+    },
+    label: "2026-12-24-0.6b-hnr2",
+    description: "ARGOS Qwen3-0.6B with a MELD head: one score per passage, no sentence highlights. In-browser engine only; needs about 8 GB of memory.",
+    language: "en",
+    bucketCount: 3,
+    approxSizeBytes: 2_393_588_115,
+    releaseDate: "2026-12-24",
   },
 ];
