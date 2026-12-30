@@ -1,4 +1,4 @@
-import { checkDetector, checkBackbone } from "./detectorFormat";
+import { checkDetector, checkBackbone, checkMeldBackbone, checkMeldDetector, MELD_FORMAT } from "./detectorFormat";
 import { minimumModelMemoryGiB, qwenCpuWeightBytes } from "./webengine/qwenMemory";
 import migration from "../anagramd/detector-migration.json";
 import initial from "../anagramd/detector-release.json";
@@ -26,6 +26,16 @@ export function releaseName(value: unknown): value is string {
 function auxiliaryLimit(path: string) {
   return (path === "tokenizer/tokenizer.json" ? 32 : 16) * 2 ** 20;
 }
+/** A format-2 (MELD) release's files: the ONNX backbone's graph and its external weights, and
+ *  the head's graph. Nothing else is downloaded (human_quantiles.json is provenance only). */
+const MELD_FILES = ["config.json", "backbone/config.json", "tokenizer/tokenizer.json",
+  "onnx/backbone/model.onnx", "onnx/backbone/model.onnx.data", "onnx/meld_head.onnx"];
+const LEGACY_FILES = initial.files.map(f => f.path);
+const WEIGHTS: Record<string, true> = { "backbone/model.safetensors": true, "onnx/backbone/model.onnx.data": true };
+/** Format-2 releases run on the in-browser engine only; the local engine loads format 1. */
+export function isMeldRelease(r: { files: { path: string }[] }): boolean {
+  return r.files.some(f => f.path === "onnx/meld_head.onnx");
+}
 /** A Hugging Face model repository id: `owner/name`, the two slash-separated path segments. */
 export function validRepoId(value: unknown): value is string {
   return (
@@ -45,8 +55,8 @@ export function validRelease(r: unknown): r is DetectorRelease {
     typeof p.revision === "string" &&
     commit.test(p.revision) &&
     Array.isArray(p.files) &&
-    p.files.length === initial.files.length &&
-    initial.files.every(({ path }) =>
+    (p.files.some(f => f?.path === "onnx/meld_head.onnx") ? MELD_FILES : LEGACY_FILES).every((path, _, expected) =>
+      p.files.length === expected.length &&
       p.files.some(
         (f) =>
           f?.path === path &&
@@ -54,7 +64,7 @@ export function validRelease(r: unknown): r is DetectorRelease {
           /^[a-f0-9]{64}$/.test(f.sha256) &&
           Number.isSafeInteger(f.size_bytes) &&
           f.size_bytes > 0 &&
-          f.size_bytes <= (path === "backbone/model.safetensors" ? 32 * 2 ** 30 : auxiliaryLimit(path)),
+          f.size_bytes <= (WEIGHTS[path] ? 32 * 2 ** 30 : auxiliaryLimit(path)),
       ),
     )
   );
@@ -72,6 +82,9 @@ export function restoreRelease(value: unknown): DetectorRelease {
   if (!validRelease(value)) throw new Error("Invalid saved detector release");
   return value;
 }
+
+/** The FP32 backbone's 2.4 GB of weights live in the runtime's memory beside a 2048-token pass. */
+export const MELD_MIN_MEMORY_GIB = 8;
 
 export function detectorBytes(pin: DetectorRelease): number {
   return pin.files.reduce((sum, file) => sum + file.size_bytes, 0);
@@ -205,13 +218,17 @@ export async function resolveDetectorRelease(
     smallFiles.set(path, bytes);
     return JSON.parse(new TextDecoder().decode(bytes));
   };
-  const [meta, config, crf] = await Promise.all(
-    ["config.json", "backbone/config.json", "crf.json"].map(metadata),
-  );
-  checkDetector(meta, crf, ref.release);
-  checkBackbone(config, meta.window, meta.architecture);
+  const [meta, config] = await Promise.all(["config.json", "backbone/config.json"].map(metadata));
+  const meld = meta.format === MELD_FORMAT;
+  if (meld) {
+    checkMeldDetector(meta, ref.release);
+    checkMeldBackbone(config);
+  } else {
+    checkDetector(meta, await metadata("crf.json"), ref.release);
+    checkBackbone(config, meta.window, meta.architecture);
+  }
   const files = await Promise.all(
-    initial.files.map(async ({ path }) => {
+    (meld ? MELD_FILES : LEGACY_FILES).map(async (path) => {
       const item = data.siblings?.find((s: { rfilename: string }) => s.rfilename === path);
       if (!item || !Number.isSafeInteger(item.size) || item.size <= 0)
         throw new Error("Incomplete detector release");
@@ -229,7 +246,8 @@ export async function resolveDetectorRelease(
     }),
   );
   const pin = { ...initial, repository, ...ref, files, ...(config.model_type === "qwen3_5_text" ?
-    {minBrowserMemoryGiB: Math.max(4, minimumModelMemoryGiB(qwenCpuWeightBytes(config.layer_types)))} : {}) };
+    {minBrowserMemoryGiB: Math.max(4, minimumModelMemoryGiB(qwenCpuWeightBytes(config.layer_types)))} :
+    meld ? {minBrowserMemoryGiB: MELD_MIN_MEMORY_GIB} : {}) };
   if (!validRelease(pin)) throw new Error("Invalid release files");
   return pin;
 }

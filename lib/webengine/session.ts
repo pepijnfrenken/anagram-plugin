@@ -163,7 +163,7 @@ export function wasmThreads(): number {
 
 let runtime: Promise<OrtModule> | undefined;
 
-function loadRuntime(assets: RuntimeAssets): Promise<OrtModule> {
+export function loadRuntime(assets: RuntimeAssets): Promise<OrtModule> {
   // The package's own module, unmodified, from the extension; see scripts/webengine.mjs.
   runtime ??= import(/* @vite-ignore */ assets.ort).then((module) => {
     const ort = module as OrtModule;

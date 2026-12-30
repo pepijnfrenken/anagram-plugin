@@ -83,6 +83,53 @@ export function checkDetector(meta: DetectorMeta, crf: Crf, release: string) {
   )
     throw new Error("Unsupported detector release");
 }
+/** A format-2 release's config.json: ARGOS Qwen3-0.6B with the binary MELD v2 head
+ *  (anagramd/meld_detector.py). It scores a whole passage, with no token or sentence labels. */
+export interface MeldMeta {
+  format: "anagram-detector/2";
+  decoder: "meld_v2";
+  architecture: "qwen3";
+  classes: ["human", "ai_generated"];
+  heads: ["meld_v2"];
+  release_id: string;
+  language: string;
+  release_date: string;
+  size: string;
+  window: number;
+  stride: number;
+  min_words: number;
+}
+export const MELD_FORMAT = "anagram-detector/2";
+export function checkMeldDetector(meta: MeldMeta, release: string) {
+  if (
+    meta.format !== MELD_FORMAT ||
+    meta.decoder !== "meld_v2" ||
+    meta.architecture !== "qwen3" ||
+    meta.classes?.join(",") !== "human,ai_generated" ||
+    meta.heads?.join(",") !== "meld_v2" ||
+    meta.release_id !== release ||
+    meta.language !== "en" ||
+    release.split("-").slice(0, 4).join("-") !== meta.release_date + "-" + meta.size ||
+    !Number.isInteger(meta.window) ||
+    meta.window < 2 ||
+    meta.window > 1024 ||
+    // The reference windowing (repeat2) strides by half a window.
+    meta.stride !== Math.floor(meta.window / 2) ||
+    !Number.isInteger(meta.min_words) ||
+    meta.min_words < 1 ||
+    meta.min_words > 10000
+  )
+    throw new Error("Unsupported detector release");
+}
+/** The vanilla Qwen3-0.6B backbone the MELD graph was exported from (meld_detector.QWEN3_06B). */
+const QWEN3_06B: Record<string, unknown> = {
+  model_type: "qwen3", hidden_size: 1024, num_hidden_layers: 28, num_attention_heads: 16,
+  num_key_value_heads: 8, head_dim: 128, vocab_size: 151936, rope_theta: 1e6, tie_word_embeddings: true,
+};
+export function checkMeldBackbone(cfg: DetectorConfig) {
+  const c = cfg as unknown as Record<string, unknown>;
+  if (!Object.entries(QWEN3_06B).every(([key, value]) => c[key] === value)) throw new Error("Unsupported detector configuration");
+}
 /** Transformers 4 serializes the attention cadence and rotary frequencies as scalars. */
 export function modernBertConfig(cfg: DetectorConfig): DetectorConfig {
   const layers = cfg.num_hidden_layers ?? 0, every = cfg.global_attn_every_n_layers ?? 0;

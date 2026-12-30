@@ -16,11 +16,15 @@ const PRETOKENIZE = new RegExp(
   `'s|'t|'re|'ve|'m|'ll|'d| ?\\p{L}+| ?\\p{N}+| ?[^${WS}\\p{L}\\p{N}]+|[${WS}]+(?![^${WS}])|[${WS}]+`,
   "gu",
 );
-// Qwen isolates contractions, individual digits and Unicode combining marks before BPE.
-const QWEN_SPLIT = String.raw`(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+`;
-const QWEN_PRETOKENIZE = new RegExp(QWEN_SPLIT.replace("(?i:", "(?:")
+// Qwen isolates contractions and individual digits before BPE; Qwen3.5 also keeps Unicode
+// combining marks with their letters, Qwen3 (the MELD release's tokenizer) does not.
+const QWEN_SPLITS = [
+  String.raw`(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+`,
+  String.raw`(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+`,
+];
+const QWEN_PRETOKENIZE: Record<string, RegExp> = Object.fromEntries(QWEN_SPLITS.map(split => [split, new RegExp(split.replace("(?i:", "(?:")
   .replace(String.raw`[^\s`, "[^" + WS).replaceAll(String.raw`\s`, "[" + WS + "]")
-  .replace(String.raw`\S`, "[^" + WS + "]"), "giu");
+  .replace(String.raw`\S`, "[^" + WS + "]"), "giu")]));
 const WHITESPACE = new RegExp(`[${WS}]`, "u");
 
 /** GPT-2's bytes_to_unicode: every byte as one printable character. */
@@ -72,12 +76,14 @@ export class Tokenizer {
   constructor(file: TokenizerFile) {
     if (file.model.type !== "BPE") throw new Error(`tokenizer model ${file.model.type} is not BPE`);
     const pre = file.pre_tokenizer, stages = pre?.pretokenizers;
+    const regex = stages?.[0]?.pattern?.Regex;
+    const qwenSplit = regex !== undefined && Object.hasOwn(QWEN_PRETOKENIZE, regex) ? QWEN_PRETOKENIZE[regex] : undefined;
     const qwen = pre?.type === "Sequence" && stages?.length === 2 && stages[0]?.type === "Split" &&
-      stages[0].pattern?.Regex === QWEN_SPLIT && stages[0].behavior === "Isolated" && !stages[0].invert &&
+      qwenSplit !== undefined && stages[0].behavior === "Isolated" && !stages[0].invert &&
       stages[1]?.type === "ByteLevel" && stages[1].use_regex === false && !stages[1].add_prefix_space &&
       file.post_processor?.type === "ByteLevel";
     if (!qwen && (pre?.type !== "ByteLevel" || pre.add_prefix_space)) throw new Error("Unsupported byte-level tokenizer");
-    this.split = qwen ? QWEN_PRETOKENIZE : PRETOKENIZE;
+    this.split = qwen ? qwenSplit! : PRETOKENIZE;
     this.nfc = file.normalizer?.type === "NFC";
     if (!qwen && !["RobertaProcessing","TemplateProcessing"].includes(file.post_processor?.type ?? "")) throw new Error("tokenizer has no RoBERTa post-processor");
     this.vocab = new Map(Object.entries(file.model.vocab));

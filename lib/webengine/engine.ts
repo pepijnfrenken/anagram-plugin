@@ -22,9 +22,13 @@ import { pin as releasePin } from "./pin";
 import { restoreRelease, validRelease, type DetectorRelease } from "../detectorReleases";
 import { checkDetector, detectorScore, enoughDetectorWords, normalizeDetector, type DetectorMeta, type Crf } from "./detectorScore";
 import { Tokenizer } from "./tokenizer";
-import type { DetectorConfig } from "../detectorFormat";
+import { checkMeldBackbone, checkMeldDetector, MELD_FORMAT, type DetectorConfig, type MeldMeta } from "../detectorFormat";
+import { canonicalise } from "./canonicalise";
+import { meldScore, MeldSession } from "./meld";
 import { checkQwenMemory, QWEN_MEMORY_ERROR, reportedMemoryGiB } from "./qwenMemory";
 
+/** The detector's classes, the slots a MELD release's results fill (lib/webengine/meld.ts). */
+const MELD_SLOTS = ["human", "ai_assisted", "ai_generated"];
 /** The preprocessing this engine performs, named in the model version. */
 const PIPELINE_REV = "pre1";
 const STATE_FILE = "state.json";
@@ -116,9 +120,11 @@ interface TextFiles {
   bytes: Uint8Array;
   meta?: DetectorMeta;
   crf?: Crf;
+  /** A format-2 release's metadata, in place of meta and crf. */
+  meld?: MeldMeta;
 }
 
-interface Loaded { detector?: {meta:DetectorMeta;crf:Crf;session:Session}; session: LoadedSession; tokenizer: Tokenizer; lid: FastText; version: string }
+interface Loaded { detector?: {meta:DetectorMeta;crf:Crf;session:Session}; meld?: {meta:MeldMeta;session:MeldSession}; session: LoadedSession; tokenizer: Tokenizer; lid: FastText; version: string }
 
 /** The FP16 model failed on this device and FP32 does not fit it: the setup page's "cannot run". */
 const CANNOT_RUN = { code: "cannot_run", message: "This device cannot run the model: the lighter version failed and the full one does not fit" };
@@ -466,16 +472,19 @@ export class Engine {
     if (this.readingText?.pin === pin) return this.readingText.result;
     const read = async (): Promise<TextFiles> => {
       const name = pin.release ? pin.files.find(f => f.path === "tokenizer/tokenizer.json")!.name : "tokenizer.json";
-      const [bytes, meta, crf] = await Promise.all([
+      const [bytes, config] = await Promise.all([
         this.store.read(name),
-        pin.release ? this.modelJson<DetectorMeta>(pin, "config.json") : undefined,
-        pin.release ? this.modelJson<Crf>(pin, "crf.json") : undefined,
+        pin.release ? this.modelJson<DetectorMeta | MeldMeta>(pin, "config.json") : undefined,
       ]);
-      if (pin.release) {
-        if (!meta || !crf) throw new Error("Missing detector metadata");
-        checkDetector(meta, crf, pin.release.release);
+      const tokenizer = new Tokenizer(JSON.parse(new TextDecoder().decode(bytes)));
+      if (!pin.release || !config) return { bytes, tokenizer };
+      if (config.format === MELD_FORMAT) {
+        checkMeldDetector(config as MeldMeta, pin.release.release);
+        return { bytes, tokenizer, meld: config as MeldMeta };
       }
-      return { bytes, tokenizer: new Tokenizer(JSON.parse(new TextDecoder().decode(bytes))), meta, crf };
+      const meta = config as DetectorMeta, crf = await this.modelJson<Crf>(pin, "crf.json");
+      checkDetector(meta, crf, pin.release.release);
+      return { bytes, tokenizer, meta, crf };
     };
     const result = read().finally(() => {
       if (this.readingText?.result === result) this.readingText = undefined;
@@ -509,13 +518,14 @@ export class Engine {
         const files = new Map(this.pin.files.map((f) => [f.name, f]));
         const entryFor = (path:string) => this.pin.files.find(f=>f.path===path)!;
         const release = this.pin.release;
-        const [{ tokenizer, bytes, meta, crf }, lidBytes] = await Promise.all([
+        const [{ tokenizer, bytes, meta, crf, meld }, lidBytes] = await Promise.all([
           this.textFiles(this.pin), readPackaged(this.init.pin.lid),
         ]);
         const lid = new FastText(lidBytes);
         // Tokenizer offsets and extraction order affect sentence labels in cached verdicts.
-        const version = release ? release.revision+(fittedRelease(release.release)?"-crf4-fit040-weighted":"-crf4") : this.modelVersion(files, bytes, lidBytes);
-        const entry = release ? entryFor("backbone/model.safetensors") : files.get(modelFileName(this.tier))!;
+        // A MELD release's verdicts also depend on the canonicalisation of its input.
+        const version = release ? release.revision+(meld ? "-meld2-canon2" : fittedRelease(release.release)?"-crf4-fit040-weighted":"-crf4") : this.modelVersion(files, bytes, lidBytes);
+        const entry = release ? entryFor(meld ? "onnx/backbone/model.onnx.data" : "backbone/model.safetensors") : files.get(modelFileName(this.tier))!;
         let lastError: unknown = null;
         const tryDevices = async (): Promise<LoadedSession | null> => {
           for (const candidate of this.candidateOrder()) {
@@ -523,6 +533,13 @@ export class Engine {
             try {
               return await this.store.withFile(entry.name, async model => {
                 if (this.init.createSession) return this.init.createSession(candidate, model, abort.signal);
+                if (meld) {
+                  checkMeldBackbone(await this.modelJson<DetectorConfig>(this.pin, "backbone/config.json"));
+                  const [graph, head] = await Promise.all([
+                    this.store.read(entryFor("onnx/backbone/model.onnx").name), this.store.read(entryFor("onnx/meld_head.onnx").name),
+                  ]);
+                  return MeldSession.create(this.init.assets, candidate, graph, model, head, abort.signal);
+                }
                 if (!meta) return Session.create(this.init.assets, candidate, model, abort.signal);
                 const config = await this.modelJson<DetectorConfig>(this.pin, "backbone/config.json");
                 return this.store.withFile(entryFor("head.safetensors").name, head =>
@@ -576,7 +593,8 @@ export class Engine {
           await this.dropOtherFiles().catch(() => {});
         }
         this.loaded = {session, tokenizer, lid, version: release ? version+"-"+session.device : version,
-          detector: meta && crf ? {meta, crf, session:session as Session} : undefined};
+          detector: meta && crf ? {meta, crf, session:session as Session} : undefined,
+          meld: meld ? {meta: meld, session: session as MeldSession} : undefined};
         this.activeId = session.info.candidate.id;
         this.loadResult = { candidate_id: this.activeId, status: "ok", load_ms: Math.round(session.info.createMs), warmup_ms: Math.round(session.info.firstRunMs) };
         this.runtimeState = "ready";
@@ -750,18 +768,20 @@ export class Engine {
   }
 
   private info(loaded: Loaded) {
+    const release = loaded.detector ?? loaded.meld;
     return {
       ok: true as const,
       contract: CONTRACT_VERSION,
       app_version: this.init.version,
       model: { id: this.pin.model.id, ver: loaded.version, calibration: this.pin.model.calibration },
-      interleaves_passes: !!loaded.detector,
-      n_buckets: loaded.detector ? 3 : N_BUCKETS,
-      buckets: loaded.detector?.meta.classes ?? BUCKET_LABELS,
+      interleaves_passes: !!release,
+      // A MELD release answers in the detector's three slots (meldScore), the assisted one always 0.
+      n_buckets: release ? 3 : N_BUCKETS,
+      buckets: loaded.detector?.meta.classes ?? (loaded.meld ? MELD_SLOTS : BUCKET_LABELS),
       languages: SUPPORTED_LANGUAGES,
       lid: "fasttext-lid.176",
-      ...(loaded.detector ? { min_words: loaded.detector.meta.min_words } : {}),
-      max_tokens: loaded.detector ? loaded.detector.meta.window+2 : MAX_LENGTH,
+      ...(release ? { min_words: release.meta.min_words } : {}),
+      max_tokens: loaded.detector ? loaded.detector.meta.window+2 : loaded.meld ? 2 * loaded.meld.meta.window : MAX_LENGTH,
       device: loaded.session.device,
       dtype: this.tier,
     };
@@ -808,7 +828,11 @@ export class Engine {
       }
       case "tokens": {
         const { texts } = parseTokensPayload(payload);
-        const { tokenizer, meta } = await this.countingTools();
+        const { tokenizer, meta, meld } = await this.countingTools();
+        if (meld) {
+          const ids = texts.map(t => tokenizer.encode(canonicalise(t), false).length);
+          return { status: 200, data: { alone: ids, following: ids, window: meld.window } };
+        }
         if (!meta) return { status: 200, data: countTokens(tokenizer, texts) };
         const filter = fittedRelease(meta.release_id) ? await import("../fitted/filter") : null;
         const clean = texts.map(t => filter ? filter.countingInputs(t) : [normalizeDetector(t)]);
@@ -982,7 +1006,7 @@ export class Engine {
     return this.status();
   }
 
-  private async countingTools(): Promise<{ tokenizer: Tokenizer; meta?: DetectorMeta }> {
+  private async countingTools(): Promise<{ tokenizer: Tokenizer; meta?: DetectorMeta; meld?: MeldMeta }> {
     if (this.idle) {
       const pin = this.pin;
       const tools = await this.textFiles(pin);
@@ -995,7 +1019,7 @@ export class Engine {
     }
     await this.wakeAndWait();
     this.lastActivity = this.now();
-    return { tokenizer: this.loaded!.tokenizer, meta: this.loaded!.detector?.meta };
+    return { tokenizer: this.loaded!.tokenizer, meta: this.loaded!.detector?.meta, meld: this.loaded!.meld?.meta };
   }
 
   private async score(blocks: Array<{ id: string; text: string }>, priority: ScanPriority, signal?: AbortSignal, onPass?: (running: boolean) => void) {
@@ -1046,23 +1070,31 @@ export class Engine {
       const todo: Array<{ id: string; text: string; lang: string; prob: number; prepared?: Prepared }> = [];
       const results = new Map<string, ScoreResult>();
       const filter = loaded.detector && fittedRelease(this.pin.release?.release) ? await import("../fitted/filter") : null;
+      // A detector release answers three classes; a MELD release's two are human and AI-generated, with assisted at 0.
+      const classes = loaded.detector || loaded.meld ? 3 : N_BUCKETS;
+      const minWords = (loaded.detector ?? loaded.meld)?.meta.min_words;
       for (const block of blocks) {
         const prepared = filter?.prepareFitted(block.text);
-        if (prepared ? !prepared.passages.length : loaded.detector && !enoughDetectorWords(block.text, loaded.detector.meta.min_words)) {
+        if (prepared ? !prepared.passages.length : minWords !== undefined && !enoughDetectorWords(block.text, minWords)) {
           results.set(block.id,{id:block.id,bucket:0,probs:[1/3,1/3,1/3],score:0,tokens:0,truncated:false,insufficient:true,...(prepared && {preprocessing:prepared.info})});
           continue;
         }
         if (!block.text.trim()) continue;
         const detected = prepared ? proseLanguage(prepared.passages.map(v=>v.text).join("\n\n"),(s,k)=>loaded.lid.predictMany(s,k)) : loaded.lid.predict(block.text.replace(/\n/g, " ")) ?? { label: "und", prob: 0 };
         if (!SUPPORTED_LANGUAGES.includes(detected.label)) {
-          results.set(block.id, { id: block.id, bucket: 0, probs: new Array<number>(loaded.detector ? 3 : N_BUCKETS).fill(1 / (loaded.detector ? 3 : N_BUCKETS)), score: 0, tokens: 0, truncated: false,
+          results.set(block.id, { id: block.id, bucket: 0, probs: new Array<number>(classes).fill(1 / classes), score: 0, tokens: 0, truncated: false,
             lang: detected.label, unsupported: true, ...(prepared ? {preprocessing:prepared.info} : {lang_prob:pyRound(detected.prob,3)}) });
           continue;
         }
         todo.push({ id: block.id, text: block.text, prepared, lang: detected.label, prob: detected.prob });
       }
-      const detector = loaded.detector;
-      const scored = detector ? await (async () => {
+      const detector = loaded.detector, meld = loaded.meld;
+      const scored = meld ? await (async () => {
+        const out = [];
+        const run = (seq: number[], chunk: number) => pass(() => meld.session.window(seq, chunk));
+        for (const block of todo) out.push(await meldScore(block.text, loaded.tokenizer, meld.meta, run));
+        return out;
+      })() : detector ? await (async () => {
         const out = [];
         const run = (ids: number[]) => pass(() => detector.session.heads(ids));
         for (const block of todo) {
@@ -1081,7 +1113,7 @@ export class Engine {
         v: CONTRACT_VERSION,
         model: { id: this.pin.model.id, ver: loaded.version, calibration: this.pin.model.calibration },
         results: blocks.map((block) => results.get(block.id) ??
-          { id: block.id, bucket: 0, probs: new Array<number>(loaded.detector ? 3 : N_BUCKETS).fill(1 / (loaded.detector ? 3 : N_BUCKETS)), score: 0, tokens: 0, truncated: false, degraded: true }),
+          { id: block.id, bucket: 0, probs: new Array<number>(classes).fill(1 / classes), score: 0, tokens: 0, truncated: false, degraded: true }),
       };
     });
     this.scores.add(turn);

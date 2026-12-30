@@ -4,14 +4,14 @@ Format 2 (MELD releases) is a versioned branch of the detector-release format:
 unlike the legacy six-file CRF layout it carries
 
     config.json                  release metadata (format anagram-detector/2,
-                                 classes human,ai_generated, heads [mixed],
+                                 classes human,ai_generated, heads [meld_v2],
                                  decoder meld_v2, window, stride)
     backbone/config.json         vanilla Qwen3 config (model_type qwen3)
-    onnx/backbone/model.onnx     merged fp16 backbone, inputs
-                                 input_ids:int64[B,W], attention_mask:int64[B,W],
-                                 output last_hidden_state:fp16[B,W,1024]
+    onnx/backbone/model.onnx     merged fp32 backbone (weights in model.onnx.data),
+                                 inputs input_ids:int64[B,W], attention_mask:int64[B,W],
+                                 output last_hidden_state:fp32[B,W,1024]
     onnx/meld_head.onnx          MELD v2 head, inputs
-                                 hidden_states:fp16[B,W,1024], pool_mask:fp32[B,W],
+                                 hidden_states:fp32[B,W,1024], pool_mask:fp32[B,W],
                                  output p_machine:fp32[B] (per-WINDOW machine prob)
     tokenizer/tokenizer.json     byte-level BPE, no special tokens added
     human_quantiles.json         optional provenance quantiles (not thresholds)
@@ -53,6 +53,9 @@ def check_meld_config(cfg: dict, meta: dict) -> None:
             ok = got == want
         if not ok:
             raise ValueError(f"Unsupported detector configuration: {key}={got!r}")
+    if (meta.get("format") != "anagram-detector/2" or meta.get("decoder") != "meld_v2"
+            or meta.get("classes") != ["human", "ai_generated"]):
+        raise ValueError("Unsupported detector release")
     window, stride = meta.get("window"), meta.get("stride")
     if not (isinstance(window, int) and isinstance(stride, int)
             and 1 <= stride <= window <= 2048):

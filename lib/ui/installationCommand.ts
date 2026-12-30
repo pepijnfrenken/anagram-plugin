@@ -1,4 +1,4 @@
-import { defaultRelease, validRelease, type DetectorRelease } from "../detectorReleases";
+import { defaultRelease, isMeldRelease, validRelease, type DetectorRelease } from "../detectorReleases";
 
 /** The SHA-256 of the installers this build was made with (wxt.config.ts INSTALLERS): the release
  *  of the same version serves those very files (scripts/release.mjs). */
@@ -22,7 +22,7 @@ export function installationCommand(os: string, browser: "chrome" | "firefox" | 
     : os !== "mac" || !/^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?: \([A-Za-z0-9-]+\))?$/.test(id)) return null;
   if (home && (!home.startsWith("/") || /[\x00-\x1f\x7f]/.test(home))) return null;
   if (!installers || !DIGEST.test(installers.sh) || !DIGEST.test(installers.ps1)) return null;
-  if (detector && !validRelease(detector)) return null;
+  if (detector && (!validRelease(detector) || isMeldRelease(detector))) return null;
   // Only an alternate revision needs to travel with the version-pinned installer.
   const manifest = detector && detector.revision !== defaultRelease.revision ? btoa(JSON.stringify(detector)) : "";
   const shellQuote = (value: string): string => "'" + value.replaceAll("'", "'\\''") + "'";
